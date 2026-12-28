@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Fetch GitHub repo star snapshots and regenerate the weekly rank README."""
+"""Fetch GitHub repo star snapshots and regenerate the StarScope weekly rank README."""
 
 from __future__ import annotations
 
+import concurrent.futures
 import http.client
 import json
 import os
@@ -22,11 +23,21 @@ README_PATH = ROOT / "README.md"
 
 TOP_N = 20
 TOP_HIGHLIGHT = 3
-MAX_TRACKED = 400
-SEARCH_PER_PAGE = 30
-MAX_STALE_REFRESH = 120
+MAX_TRACKED = 600
+MAX_STALE_REFRESH = 600
+UNAUTH_MAX_STALE_REFRESH = 20
+STALE_WORKERS = 5
 
-USER_AGENT = "everydaynew-rank-bot/1.0"
+USER_AGENT = "StarScope-rank-bot/1.0"
+
+
+class GitHubHTTPError(RuntimeError):
+    """HTTP error raised by GitHub API calls with preserved status code."""
+
+    def __init__(self, status_code: int, url: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.url = url
 
 
 def token() -> str:
@@ -61,13 +72,22 @@ def api_request(url: str, retries: int = 5) -> Any:
             return data
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", errors="replace")
+            msg = f"HTTP {e.code} for {url}: {body[:300]}"
             if e.code in (403, 429, 502, 503) and attempt < retries:
-                sleep_s = min(60, 5 * attempt)
+                retry_after = e.headers.get("Retry-After")
+                remaining = e.headers.get("X-RateLimit-Remaining")
+                reset = e.headers.get("X-RateLimit-Reset")
+                if retry_after and retry_after.isdigit():
+                    sleep_s = max(1, min(90, int(retry_after)))
+                elif remaining == "0" and reset and reset.isdigit():
+                    sleep_s = max(1, min(90, int(reset) - int(time.time()) + 1))
+                else:
+                    sleep_s = min(60, 5 * attempt)
                 print(f"HTTP {e.code}, retry in {sleep_s}s", file=sys.stderr)
                 time.sleep(sleep_s)
-                last_err = RuntimeError(f"HTTP {e.code} for {url}: {body[:300]}")
+                last_err = GitHubHTTPError(e.code, url, msg)
                 continue
-            raise RuntimeError(f"HTTP {e.code} for {url}: {body[:300]}") from e
+            raise GitHubHTTPError(e.code, url, msg) from e
         except (
             TimeoutError,
             urllib.error.URLError,
@@ -83,17 +103,26 @@ def api_request(url: str, retries: int = 5) -> Any:
                 time.sleep(sleep_s)
                 continue
             raise
+    if isinstance(last_err, GitHubHTTPError):
+        raise last_err
     raise RuntimeError(f"failed after retries: {url}: {last_err}")
 
-def search_repos(query: str, pages: int = 1) -> list[dict[str, Any]]:
+
+def search_repos(
+    query: str,
+    *,
+    sort: str = "stars",
+    per_page: int = 50,
+    pages: int = 1,
+) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for page in range(1, pages + 1):
         params = urllib.parse.urlencode(
             {
                 "q": query,
-                "sort": "stars",
+                "sort": sort,
                 "order": "desc",
-                "per_page": SEARCH_PER_PAGE,
+                "per_page": per_page,
                 "page": page,
             }
         )
@@ -101,7 +130,7 @@ def search_repos(query: str, pages: int = 1) -> list[dict[str, Any]]:
         data = api_request(url)
         batch = data.get("items") or []
         items.extend(batch)
-        if len(batch) < SEARCH_PER_PAGE:
+        if len(batch) < per_page:
             break
         time.sleep(2)
     return items
@@ -112,7 +141,7 @@ def normalize_repo(item: dict[str, Any]) -> dict[str, Any]:
     return {
         "full_name": full_name,
         "html_url": item.get("html_url") or f"https://github.com/{full_name}",
-        "description": (item.get("description") or "").strip(),
+        "description": " ".join((item.get("description") or "").split()),
         "stars": int(item.get("stargazers_count") or 0),
         "created_at": (item.get("created_at") or "")[:10],
         "language": item.get("language") or "",
@@ -120,66 +149,122 @@ def normalize_repo(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def search_candidates(today: date) -> dict[str, dict[str, Any]]:
+    d3 = (today - timedelta(days=3)).isoformat()
+    d7 = (today - timedelta(days=7)).isoformat()
+    d30 = (today - timedelta(days=30)).isoformat()
+    d90 = (today - timedelta(days=90)).isoformat()
     queries = [
-        "stars:>2000",
-        f"stars:>200 created:>{(today - timedelta(days=90)).isoformat()}",
-        f"stars:>500 pushed:>{(today - timedelta(days=14)).isoformat()}",
-        f"stars:>100 created:>{(today - timedelta(days=30)).isoformat()}",
+        ("stars:>20000", "stars", 50),
+        (f"stars:5000..50000 pushed:>{d7}", "stars", 50),
+        (f"stars:1000..5000 pushed:>{d7}", "stars", 50),
+        (f"stars:>200 created:>{d90}", "stars", 50),
+        (f"stars:>100 created:>{d30}", "stars", 50),
+        (f"stars:>50 created:>{d7}", "stars", 50),
+        (f"stars:>500 pushed:>{d3}", "updated", 30),
     ]
     repos: dict[str, dict[str, Any]] = {}
-    for q in queries:
-        print(f"search: {q}")
-        for item in search_repos(q, pages=1):
+    for q, sort, per_page in queries:
+        print(f"search ({sort}, {per_page}): {q}")
+        for item in search_repos(q, sort=sort, per_page=per_page, pages=1):
             repo = normalize_repo(item)
             repos[repo["full_name"]] = repo
-        time.sleep(2)
+        time.sleep(2.5)
     return repos
 
 
-def load_recent_history(days: int = 14) -> dict[str, dict[str, Any]]:
-    repos: dict[str, dict[str, Any]] = {}
-    for snap_path in sorted(SNAPSHOT_DIR.glob("*.json"))[-days:]:
-        try:
-            old = json.loads(snap_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        for full_name, row in (old.get("repos") or {}).items():
-            repos[full_name] = {
-                "full_name": full_name,
-                "html_url": row.get("html_url") or f"https://github.com/{full_name}",
-                "description": row.get("description") or "",
-                "stars": int(row.get("stars") or 0),
-                "created_at": row.get("created_at") or "",
-                "language": row.get("language") or "",
-            }
-    return repos
-
-
-def refresh_stale(repos: dict[str, dict[str, Any]], fresh_names: set[str]) -> None:
-    stale = [name for name in repos if name not in fresh_names][:MAX_STALE_REFRESH]
-    for i, full_name in enumerate(stale, 1):
-        url = f"https://api.github.com/repos/{full_name}"
-        try:
-            repos[full_name] = normalize_repo(api_request(url))
-        except RuntimeError as e:
-            print(f"skip {full_name}: {e}", file=sys.stderr)
-        if i % 20 == 0:
-            time.sleep(1)
+def parse_iso_date(text: str) -> date | None:
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
 
 
 def nearest_snapshot_on_or_before(target: date) -> tuple[date, dict[str, Any]] | None:
-    best: tuple[date, dict[str, Any]] | None = None
+    candidates: list[tuple[date, Path]] = []
+    if not SNAPSHOT_DIR.exists():
+        return None
     for path in SNAPSHOT_DIR.glob("*.json"):
         try:
             d = date.fromisoformat(path.stem)
         except ValueError:
             continue
-        if d > target:
+        if d <= target:
+            candidates.append((d, path))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    for d, path in candidates:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as e:
+            print(f"warn: ignoring unreadable snapshot {path.name}: {e}", file=sys.stderr)
             continue
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if best is None or d > best[0]:
-            best = (d, data)
-    return best
+        if isinstance(data, dict):
+            return (d, data)
+    return None
+
+
+def load_previous_repos(today: date) -> dict[str, dict[str, Any]]:
+    """Load only the latest snapshot strictly before today to avoid resurrecting pruned repos."""
+    prev = nearest_snapshot_on_or_before(today - timedelta(days=1))
+    if not prev:
+        return {}
+    _, snap = prev
+    repos: dict[str, dict[str, Any]] = {}
+    for full_name, row in (snap.get("repos") or {}).items():
+        repos[full_name] = {
+            "full_name": full_name,
+            "html_url": row.get("html_url") or f"https://github.com/{full_name}",
+            "description": " ".join((row.get("description") or "").split()),
+            "stars": int(row.get("stars") or 0),
+            "created_at": row.get("created_at") or "",
+            "language": row.get("language") or "",
+        }
+    return repos
+
+
+def _fetch_repo(full_name: str) -> tuple[str, dict[str, Any] | None, Exception | None]:
+    url = f"https://api.github.com/repos/{full_name}"
+    try:
+        return (full_name, api_request(url), None)
+    except Exception as e:
+        return (full_name, None, e)
+
+
+def refresh_stale(repos: dict[str, dict[str, Any]], fresh_names: set[str]) -> dict[str, str]:
+    """Refresh stale repos, prune 404/410/451 zombies, and track renames."""
+    has_token = bool(token())
+    limit = MAX_STALE_REFRESH if has_token else UNAUTH_MAX_STALE_REFRESH
+    stale = [name for name in repos if name not in fresh_names][:limit]
+    renamed_to_old: dict[str, str] = {}
+    if not stale:
+        return renamed_to_old
+
+    if has_token and STALE_WORKERS > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=STALE_WORKERS) as executor:
+            results = list(executor.map(_fetch_repo, stale))
+    else:
+        results = [_fetch_repo(name) for name in stale]
+
+    for old_name, item, err in results:
+        if err is not None:
+            if isinstance(err, GitHubHTTPError) and err.status_code in (404, 410, 451):
+                repos.pop(old_name, None)
+                print(f"prune {old_name} (HTTP {err.status_code})", file=sys.stderr)
+            else:
+                print(f"skip {old_name}: {err}", file=sys.stderr)
+            continue
+        if item is None:
+            continue
+        normalized = normalize_repo(item)
+        new_name = normalized["full_name"]
+        if new_name != old_name:
+            repos.pop(old_name, None)
+            renamed_to_old[new_name] = old_name
+            print(f"rename {old_name} -> {new_name}", file=sys.stderr)
+        repos[new_name] = normalized
+
+    return renamed_to_old
 
 
 def pick_baseline(today: date, days: int) -> tuple[date, dict[str, Any]] | None:
@@ -198,36 +283,59 @@ def format_stars(n: int) -> str:
     return str(n)
 
 
-def growth_vs(repos_today: dict[str, dict[str, Any]], snap: dict[str, Any] | None) -> dict[str, int]:
-    if not snap:
-        return {name: 0 for name in repos_today}
-    old_repos = snap.get("repos") or {}
-    out: dict[str, int] = {}
+def format_growth(value: int | None, *, missing_label: str = "暂无基线", with_star: bool = False) -> str:
+    if value is None:
+        return missing_label
+    return f"{value}⭐" if with_star else f"🔺{value}"
+
+
+def growth_vs(
+    repos_today: dict[str, dict[str, Any]],
+    snap: tuple[date, dict[str, Any]] | None,
+    renamed_to_old: dict[str, str] | None = None,
+) -> dict[str, int | None]:
+    if snap is None:
+        return {name: None for name in repos_today}
+    snap_date, snap_data = snap
+    old_repos = snap_data.get("repos") or {}
+    out: dict[str, int | None] = {}
     for name, row in repos_today.items():
         old = old_repos.get(name)
-        if old is None:
-            # New to our tracker: don't treat full star count as "weekly growth"
-            out[name] = 0
-        else:
+        if old is None and renamed_to_old and name in renamed_to_old:
+            old = old_repos.get(renamed_to_old[name])
+        if old is not None:
             out[name] = max(0, row["stars"] - int(old.get("stars") or 0))
+        else:
+            created = parse_iso_date(row.get("created_at") or "")
+            if created is not None and created >= snap_date:
+                # Created on or after baseline snapshot: started at 0 stars.
+                out[name] = row["stars"]
+            else:
+                out[name] = None
     return out
 
 
 def build_ranking(
     repos: dict[str, dict[str, Any]],
-    week_growth: dict[str, int],
-    month_growth: dict[str, int],
+    week_growth: dict[str, int | None],
+    month_growth: dict[str, int | None],
 ) -> list[dict[str, Any]]:
     rows = []
     for name, repo in repos.items():
         rows.append(
             {
                 **repo,
-                "week_growth": week_growth.get(name, 0),
-                "month_growth": month_growth.get(name, 0),
+                "week_growth": week_growth.get(name),
+                "month_growth": month_growth.get(name),
             }
         )
-    rows.sort(key=lambda r: (r["week_growth"], r["stars"]), reverse=True)
+    rows.sort(
+        key=lambda r: (
+            r["week_growth"] if r["week_growth"] is not None else -1,
+            r["stars"],
+        ),
+        reverse=True,
+    )
     return rows
 
 
@@ -250,14 +358,15 @@ def render_readme(
 
     for i, row in enumerate(top[:TOP_HIGHLIGHT], 1):
         desc = row["description"] or "暂无描述"
+        wg_text = format_growth(row["week_growth"], missing_label="暂无基线", with_star=True)
         lines.extend(
             [
-                f"* **榜单增长：第{i}名: {row['full_name']} **",
+                f"* **榜单增长：第{i}名：{row['full_name']}**",
                 f"    * 开源地址：<{row['html_url']}>",
                 f"    * 📅 开源时间：{row['created_at'] or '—'}",
                 f"    * ⭐ 总星标数量：{row['stars']}⭐",
-                f"    * 🔺周Star增长量：{row['week_growth']}⭐",
-                f"    * 📝 项目描述： {desc}",
+                f"    * 🔺 近 7 日 Star 增长：{wg_text}",
+                f"    * 📝 项目描述：{desc}",
                 "",
             ]
         )
@@ -266,14 +375,15 @@ def render_readme(
         [
             f"## {week_start.strftime('%Y.%m.%d')}-{today.strftime('%Y.%m.%d')} 周榜排行",
             "",
-            "| 排名 | 项目名 | Star⭐ | 上周增长量 |",
+            "| 排名 | 项目名 | Star⭐ | 近 7 日增长 |",
             "| -- | --- | --- | --- |",
         ]
     )
     for i, row in enumerate(top, 1):
         link = f"[{row['full_name']}]({row['html_url']})"
+        wg_cell = format_growth(row["week_growth"], missing_label="—", with_star=False)
         lines.append(
-            f"| {i} | {link} | {format_stars(row['stars'])} | 🔺{row['week_growth']} |"
+            f"| {i} | {link} | {format_stars(row['stars'])} | {wg_cell} |"
         )
 
     lines.extend(
@@ -287,13 +397,15 @@ def render_readme(
     )
 
     for i, row in enumerate(top, 1):
+        wg_text = format_growth(row["week_growth"], missing_label="暂无基线", with_star=True)
+        mg_text = format_growth(row["month_growth"], missing_label="暂无30日基线", with_star=True)
         lines.extend(
             [
                 f"### {i}. <{row['html_url']}>",
                 "",
                 f"* ⭐ 总星标数量：{format_stars(row['stars'])}",
-                f"* 🔺 上周增长数量：{row['week_growth']}⭐",
-                f"* 🔺 上月增长数量：{row['month_growth']}⭐",
+                f"* 🔺 近 7 日增长：{wg_text}",
+                f"* 🔺 近 30 日增长：{mg_text}",
                 f"* 📅 开源时间：{row['created_at'] or '—'}",
                 f"* 📝 项目描述：{row['description'] or '暂无描述'}",
                 "",
@@ -304,7 +416,7 @@ def render_readme(
         [
             "---",
             "",
-            "由 [everydaynew](.) 自动生成 · 数据来自 GitHub API  ·  [使用说明](docs/SETUP.md)",
+            "由 [StarScope](.) 自动生成 · 数据来自 GitHub API · [使用说明](docs/SETUP.md)",
             "",
         ]
     )
@@ -334,30 +446,56 @@ def save_snapshot(today: date, repos: dict[str, dict[str, Any]]) -> None:
             old.unlink(missing_ok=True)
 
 
-def trim_repos(repos: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    ranked = sorted(repos.values(), key=lambda r: r.get("stars", 0), reverse=True)
-    return {r["full_name"]: r for r in ranked[:MAX_TRACKED]}
+def trim_repos(
+    repos: dict[str, dict[str, Any]],
+    *,
+    protected: set[str],
+    week_growth: dict[str, int | None],
+) -> dict[str, dict[str, Any]]:
+    def growth_key(name: str) -> tuple[int, int]:
+        g = week_growth.get(name)
+        return (g if g is not None else -1, int(repos[name].get("stars") or 0))
+
+    if len(repos) <= MAX_TRACKED:
+        kept_names = sorted(repos.keys(), key=lambda n: int(repos[n].get("stars") or 0), reverse=True)
+        return {name: repos[name] for name in kept_names}
+
+    protected_names = [name for name in repos if name in protected]
+    if len(protected_names) >= MAX_TRACKED:
+        protected_names.sort(key=growth_key, reverse=True)
+        kept_names = protected_names[:MAX_TRACKED]
+    else:
+        others = [name for name in repos if name not in protected]
+        others.sort(key=growth_key, reverse=True)
+        kept_names = protected_names + others[: MAX_TRACKED - len(protected_names)]
+
+    kept_names.sort(key=lambda n: int(repos[n].get("stars") or 0), reverse=True)
+    return {name: repos[name] for name in kept_names}
 
 
 def main() -> int:
     today = datetime.now(timezone.utc).date()
     week_start = today - timedelta(days=6)
-    print(f"updating rank for {today.isoformat()}")
+    print(f"updating StarScope rank for {today.isoformat()}")
 
     fresh = search_candidates(today)
-    historical = load_recent_history(14)
-    repos = trim_repos({**historical, **fresh})
-    refresh_stale(repos, set(fresh.keys()))
-    repos = trim_repos(repos)
+    previous = load_previous_repos(today)
+    repos = {**previous, **fresh}
+    renamed_to_old = refresh_stale(repos, set(fresh.keys()))
 
     # Compare against historical snapshots before overwriting today
     week_snap = pick_baseline(today, 7)
     month_snap = pick_baseline(today, 30)
 
+    week_growth = growth_vs(repos, week_snap, renamed_to_old)
+    month_growth = growth_vs(repos, month_snap, renamed_to_old)
+
+    repos = trim_repos(repos, protected=set(fresh.keys()), week_growth=week_growth)
+    week_growth = {name: week_growth.get(name) for name in repos}
+    month_growth = {name: month_growth.get(name) for name in repos}
+
     save_snapshot(today, repos)
 
-    week_growth = growth_vs(repos, week_snap[1] if week_snap else None)
-    month_growth = growth_vs(repos, month_snap[1] if month_snap else None)
     rows = build_ranking(repos, week_growth, month_growth)
 
     if week_snap:
@@ -365,7 +503,7 @@ def main() -> int:
         if age >= 6:
             note = (
                 f"周增长对比快照日期：{week_snap[0].isoformat()}（约 {age} 天前）；"
-                f"候选库约 {len(repos)} 个；每天 UTC 00:00（北京时间 08:00）自动更新。"
+                f"候选库约 {len(repos)} 个；每天 UTC 00:17（北京时间 08:17）自动更新。"
             )
         else:
             note = (
@@ -374,7 +512,7 @@ def main() -> int:
             )
     else:
         note = (
-            "尚无可用历史快照，周增长暂为 0。"
+            "尚无可用历史快照，周增长暂为暂无基线。"
             "连续运行数天后即可看到真实飙升榜；也可在 Actions 里手动 Run workflow。"
         )
 
@@ -390,6 +528,7 @@ def main() -> int:
                 "last_update": today.isoformat(),
                 "repo_count": len(repos),
                 "week_snapshot": week_snap[0].isoformat() if week_snap else None,
+                "month_snapshot": month_snap[0].isoformat() if month_snap else None,
                 "top": [
                     {
                         "rank": i,
@@ -406,9 +545,11 @@ def main() -> int:
         encoding="utf-8",
     )
 
-    print(f"wrote {README_PATH} with top {min(TOP_N, len(rows))} repos")
+    print(f"wrote {README_PATH} with top {min(TOP_N, len(rows))} repos (tracked={len(repos)})")
     if rows:
-        print(f"#1 {rows[0]['full_name']} stars={rows[0]['stars']} week=+{rows[0]['week_growth']}")
+        wg = rows[0]["week_growth"]
+        wg_str = f"+{wg}" if wg is not None else "n/a"
+        print(f"#1 {rows[0]['full_name']} stars={rows[0]['stars']} week={wg_str}")
     return 0
 
 

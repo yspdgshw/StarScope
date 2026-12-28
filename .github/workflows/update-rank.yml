@@ -1,9 +1,9 @@
-name: Update GitHub Weekly Rank
+name: Update StarScope Weekly Rank
 
 on:
   schedule:
-    # 每天 UTC 00:00 ≈ 北京时间 08:00
-    - cron: "0 0 * * *"
+    # 每天 UTC 00:17 ≈ 北京时间 08:17（避开整点拥堵）
+    - cron: "17 0 * * *"
   workflow_dispatch:
 
 permissions:
@@ -18,10 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -38,6 +38,6 @@ jobs:
           if git diff --staged --quiet; then
             echo "No changes to commit"
           else
-            git commit -m "chore: update github weekly rank $(date -u +%Y-%m-%d)"
+            git commit -m "chore: update StarScope weekly rank $(date -u +%Y-%m-%d)"
             git push
           fi
