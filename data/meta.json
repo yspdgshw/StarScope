@@ -1,128 +1,128 @@
 {
-  "last_update": "2027-01-01",
+  "last_update": "2027-01-02",
   "repo_count": 600,
-  "week_snapshot": "2026-12-25",
-  "month_snapshot": "2026-12-02",
+  "week_snapshot": "2026-12-26",
+  "month_snapshot": "2026-12-03",
   "top": [
     {
       "rank": 1,
       "full_name": "anomalyco/blood",
-      "stars": 33148,
-      "week_growth": 23169
+      "stars": 36391,
+      "week_growth": 24398
     },
     {
       "rank": 2,
       "full_name": "stablyai/orca",
-      "stars": 228683,
-      "week_growth": 17248
+      "stars": 230331,
+      "week_growth": 16616
     },
     {
       "rank": 3,
       "full_name": "ccch1mneyyy/dsh-Go",
-      "stars": 87725,
-      "week_growth": 11998
+      "stars": 89113,
+      "week_growth": 11029
     },
     {
       "rank": 4,
-      "full_name": "Ray-lea/Argus",
-      "stars": 46815,
-      "week_growth": 10449
+      "full_name": "PopostAI/popost",
+      "stars": 14400,
+      "week_growth": 10617
     },
     {
       "rank": 5,
-      "full_name": "PopostAI/popost",
-      "stars": 14112,
-      "week_growth": 10329
+      "full_name": "Ray-lea/Argus",
+      "stars": 47789,
+      "week_growth": 10217
     },
     {
       "rank": 6,
       "full_name": "BaaRai/ARTEX",
-      "stars": 61189,
-      "week_growth": 9369
+      "stars": 62050,
+      "week_growth": 9067
     },
     {
       "rank": 7,
-      "full_name": "anomalyco/bloodshot",
-      "stars": 8591,
-      "week_growth": 8591
+      "full_name": "morluto/rea",
+      "stars": 519797,
+      "week_growth": 8850
     },
     {
       "rank": 8,
-      "full_name": "morluto/rea",
-      "stars": 518595,
-      "week_growth": 8514
+      "full_name": "HeyPuter/everything",
+      "stars": 19681,
+      "week_growth": 8256
     },
     {
       "rank": 9,
-      "full_name": "HeyPuter/everything",
-      "stars": 19368,
-      "week_growth": 7995
+      "full_name": "mattpocock/skills",
+      "stars": 365176,
+      "week_growth": 7577
     },
     {
       "rank": 10,
       "full_name": "Koimsurai/Arke",
-      "stars": 33988,
-      "week_growth": 7590
+      "stars": 34740,
+      "week_growth": 7539
     },
     {
       "rank": 11,
       "full_name": "gelenmedya/rustyfiles",
-      "stars": 28498,
-      "week_growth": 7406
+      "stars": 29160,
+      "week_growth": 6963
     },
     {
       "rank": 12,
-      "full_name": "mattpocock/skills",
-      "stars": 363840,
-      "week_growth": 6806
+      "full_name": "zhinea/tinydroid",
+      "stars": 5652,
+      "week_growth": 5652
     },
     {
       "rank": 13,
-      "full_name": "context-dot-dev/blood-browser",
-      "stars": 5992,
-      "week_growth": 5992
+      "full_name": "DeadInternetStudios/wet-pixels",
+      "stars": 5501,
+      "week_growth": 5501
     },
     {
       "rank": 14,
-      "full_name": "wrong-nebula/sculta",
-      "stars": 43223,
-      "week_growth": 5536
+      "full_name": "everettjf/PocketNT",
+      "stars": 5456,
+      "week_growth": 5456
     },
     {
       "rank": 15,
-      "full_name": "walidboulanouar/freefall",
-      "stars": 48398,
-      "week_growth": 5511
+      "full_name": "wide-trace/open-higgsfield",
+      "stars": 13625,
+      "week_growth": 5396
     },
     {
       "rank": 16,
-      "full_name": "wide-trace/open-higgsfield",
-      "stars": 13578,
-      "week_growth": 5349
+      "full_name": "wrong-nebula/sculta",
+      "stars": 43820,
+      "week_growth": 5178
     },
     {
       "rank": 17,
       "full_name": "Eynnzerr/TelemetryCleaner",
-      "stars": 11920,
-      "week_growth": 5013
+      "stars": 12010,
+      "week_growth": 5103
     },
     {
       "rank": 18,
-      "full_name": "zhinea/tinydroid",
-      "stars": 4624,
-      "week_growth": 4624
+      "full_name": "walidboulanouar/freefall",
+      "stars": 48862,
+      "week_growth": 5088
     },
     {
       "rank": 19,
-      "full_name": "everettjf/PocketNT",
-      "stars": 4587,
-      "week_growth": 4587
+      "full_name": "DeadInternetStudios/100x-engineer-skill",
+      "stars": 13548,
+      "week_growth": 4698
     },
     {
       "rank": 20,
-      "full_name": "LewisOrton/tailremote",
-      "stars": 20933,
-      "week_growth": 4573
+      "full_name": "tiann/iDroid",
+      "stars": 25743,
+      "week_growth": 4575
     }
   ]
 }
